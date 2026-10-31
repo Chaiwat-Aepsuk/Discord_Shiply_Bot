@@ -41,6 +41,8 @@ class Event(Enum):
     ORDER_EDIT = ("แก้ไข/เริ่มกรอกคำสั่งซื้อใหม่", False)
     ORDER_CANCELLED = ("ยกเลิกคำสั่งซื้อ", False)
     ORDER_TIMEOUT = ("คำสั่งซื้อหมดเวลา", False)
+    ORDER_UPDATED = ("แก้ไขคำสั่งซื้อที่บันทึกแล้ว", False)
+    ORDER_DELETED = ("ลบคำสั่งซื้อ", False)
     EXPORT_OK = ("ส่งออก Excel สำเร็จ", False)
     BOT_READY = ("บอทพร้อมทำงาน", False)
 

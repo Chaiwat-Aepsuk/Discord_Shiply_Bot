@@ -17,6 +17,7 @@ from config_check import check_all
 from database import DatabaseError, init_db
 from exporter import ExportCommand
 from keyword_responder import KeywordResponder
+from order_admin import OrderAdminCommands
 from orders import OrderFlow
 from products import PRODUCTS
 
@@ -77,7 +78,9 @@ class HeavenShopBot(discord.Client):
         self.responder = KeywordResponder(
             config.KEYWORDS_FILE, events, config.LOG_CHANNEL_ID, config.KEYWORD_COOLDOWN_SECONDS
         )
-        OrderFlow(self, events).register(self.tree, self.guild_object)
+        order_flow = OrderFlow(self, events)
+        order_flow.register(self.tree, self.guild_object)
+        OrderAdminCommands(order_flow).register(self.tree, self.guild_object)
         ExportCommand(events).register(self.tree, self.guild_object)
         self._ready_once = False
 

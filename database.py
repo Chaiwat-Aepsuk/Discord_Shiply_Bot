@@ -115,6 +115,81 @@ def insert_order(db_path: Path, record: OrderRecord) -> int:
     return order_id
 
 
+# คอลัมน์ที่ /edit_order แก้ได้ (วันที่สร้างและผู้บันทึกคงเดิม)
+# announcement_message_id เปลี่ยนเพราะแก้แล้วส่งประกาศใหม่
+EDITABLE_COLUMNS = (
+    "product_name", "package_days", "remaining_days", "expiry_date", "price",
+    "payment_method", "customer_id", "purchase_date", "announcement_message_id",
+)
+
+
+def _row_to_order(row: sqlite3.Row) -> dict:
+    order = dict(row)
+    for column in ID_COLUMNS:
+        order[column] = int(order[column])
+    return order
+
+
+def fetch_order(db_path: Path, order_id: int) -> dict | None:
+    """อ่านคำสั่งซื้อเลขที่ order_id คืน None ถ้าไม่พบ"""
+    if not Path(db_path).exists():
+        raise DatabaseError("ไม่พบไฟล์ฐานข้อมูล")
+    try:
+        with closing(_connect(db_path)) as conn:
+            row = conn.execute(f"SELECT id, {', '.join(COLUMNS)} FROM orders WHERE id = ?", (order_id,)).fetchone()
+    except (sqlite3.Error, OverflowError) as e:
+        raise DatabaseError(f"อ่านฐานข้อมูลไม่สำเร็จ ({type(e).__name__}: {e})") from e
+    return _row_to_order(row) if row else None
+
+
+def update_order(db_path: Path, order_id: int, values: dict) -> None:
+    """แก้คอลัมน์ใน EDITABLE_COLUMNS ของคำสั่งซื้อ แล้วอ่านกลับเพื่อยืนยัน
+
+    values: product_name, package_days, remaining_days, expiry_date (date), price,
+    payment_method, customer_id (int), purchase_date (date), announcement_message_id (int)
+    """
+    if set(values) != set(EDITABLE_COLUMNS):
+        raise ValueError(f"ต้องระบุคอลัมน์ให้ครบ: {', '.join(EDITABLE_COLUMNS)}")
+    params = dict(values)
+    params["expiry_date"] = values["expiry_date"].isoformat()
+    params["purchase_date"] = values["purchase_date"].isoformat()
+    for column in ("customer_id", "announcement_message_id"):
+        params[column] = str(values[column])
+    params["id"] = order_id
+    assignments = ", ".join(f"{c} = :{c}" for c in EDITABLE_COLUMNS)
+    try:
+        with closing(_connect(db_path)) as conn:
+            with conn:
+                cursor = conn.execute(f"UPDATE orders SET {assignments} WHERE id = :id", params)
+            if cursor.rowcount != 1:
+                raise DatabaseError(f"ไม่พบคำสั่งซื้อเลขที่ #{order_id}")
+            saved = conn.execute(
+                f"SELECT {', '.join(EDITABLE_COLUMNS)} FROM orders WHERE id = ?", (order_id,)
+            ).fetchone()
+    except sqlite3.IntegrityError as e:
+        raise DatabaseError(f"ข้อมูลไม่ผ่านเงื่อนไขของฐานข้อมูล ({e})") from e
+    except (sqlite3.Error, OverflowError, TypeError, ValueError) as e:
+        raise DatabaseError(f"แก้ไขฐานข้อมูลไม่สำเร็จ ({type(e).__name__}: {e})") from e
+
+    if saved is None or any(saved[c] != params[c] for c in EDITABLE_COLUMNS):
+        raise DatabaseError("แก้ไขแล้วแต่อ่านกลับไม่ตรงกัน ไม่สามารถยืนยันผลได้")
+
+
+def delete_order(db_path: Path, order_id: int) -> None:
+    """ลบคำสั่งซื้อเลขที่ order_id แล้วตรวจว่าไม่มีแถวนั้นเหลืออยู่"""
+    try:
+        with closing(_connect(db_path)) as conn:
+            with conn:
+                cursor = conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
+            if cursor.rowcount != 1:
+                raise DatabaseError(f"ไม่พบคำสั่งซื้อเลขที่ #{order_id}")
+            left = conn.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone()
+    except (sqlite3.Error, OverflowError) as e:
+        raise DatabaseError(f"ลบจากฐานข้อมูลไม่สำเร็จ ({type(e).__name__}: {e})") from e
+    if left is not None:
+        raise DatabaseError("ลบแล้วแต่ยังพบรายการอยู่ ไม่สามารถยืนยันผลได้")
+
+
 def fetch_all_orders(db_path: Path) -> list[dict]:
     """อ่านคำสั่งซื้อทั้งหมด เรียงตาม id"""
     if not Path(db_path).exists():
@@ -124,10 +199,4 @@ def fetch_all_orders(db_path: Path) -> list[dict]:
             rows = conn.execute(f"SELECT id, {', '.join(COLUMNS)} FROM orders ORDER BY id").fetchall()
     except sqlite3.Error as e:
         raise DatabaseError(f"อ่านฐานข้อมูลไม่สำเร็จ ({type(e).__name__}: {e})") from e
-    orders = []
-    for row in rows:
-        order = dict(row)
-        for column in ID_COLUMNS:
-            order[column] = int(order[column])
-        orders.append(order)
-    return orders
+    return [_row_to_order(row) for row in rows]

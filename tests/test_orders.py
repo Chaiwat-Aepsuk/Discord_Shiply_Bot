@@ -335,6 +335,19 @@ def test_payment_dropdown_has_only_configured_methods():
     assert [o.label for o in view.select.options] == list(config.PAYMENT_METHODS)
 
 
+def test_payment_dropdown_never_preselects_when_editing():
+    # Discord ไม่ส่ง interaction เมื่อเลือกตัวเลือก default ซ้ำ ทำให้ /edit_order ค้าง
+    draft = make_draft()
+    draft.edit_of = {"payment_method": "PromptPay"}
+
+    async def build():
+        return PaymentView(SimpleNamespace(), draft)
+    view = run(build())
+    assert not any(o.default for o in view.select.options)
+    assert "PromptPay" in view.select.placeholder
+    assert len(view.select.placeholder) <= 150
+
+
 def test_views_use_configured_timeout():
     async def build():
         return ReviewView(SimpleNamespace(), make_draft())

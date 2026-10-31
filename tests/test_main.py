@@ -47,5 +47,5 @@ def test_bot_registers_both_commands_for_guild():
 
     bot = asyncio.run(build())
     names = sorted(c.name for c in bot.tree.get_commands(guild=bot.guild_object))
-    assert names == ["export_orders", "order"]
+    assert names == ["delete_order", "edit_order", "export_orders", "order"]
     assert bot.intents.message_content and bot.intents.members

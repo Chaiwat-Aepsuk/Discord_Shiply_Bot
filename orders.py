@@ -17,7 +17,7 @@ from discord import app_commands
 
 import config
 from bot_logging import Event, EventLogger
-from database import DatabaseError, OrderRecord, insert_order
+from database import DatabaseError, OrderRecord, insert_order, update_order
 from order_utils import (
     OrderInput,
     calculate_expiry,
@@ -54,6 +54,8 @@ class OrderDraft:
     temp_image_url: str | None = None
     purchase_date: date | None = None  # None = ซื้อวันเดียวกับที่ส่ง (ไม่ย้อนหลัง)
     closed: bool = False  # ยืนยัน ยกเลิก หรือหมดเวลาแล้ว
+    # แถวเดิมจาก SQLite เมื่อแก้คำสั่งซื้อที่บันทึกแล้ว (/edit_order) None = สร้างใหม่ (/order)
+    edit_of: dict | None = None
     # interaction ล่าสุดที่ใช้แก้ข้อความ ephemeral ของรายการนี้ได้ (ใช้ตอนหมดเวลา)
     message_interaction: discord.Interaction | None = None
 
@@ -165,6 +167,17 @@ def build_preview(draft: OrderDraft, now: datetime) -> discord.Embed:
     if draft.purchase_date is not None:
         admin_lines.append(f"สถานะ ณ วันนี้: {expiry_status(expiry, today)}")
     embed.add_field(name="🔒 สำหรับแอดมิน (ไม่แสดงในประกาศ)", value="\n".join(admin_lines), inline=False)
+
+    if draft.edit_of is not None:
+        embed.title = f"✏️ แก้ไขคำสั่งซื้อ #{draft.edit_of['id']} (ยังไม่ได้บันทึก)"
+        changes = describe_changes(draft.edit_of, edit_values(draft, today))
+        embed.add_field(name="🔁 สิ่งที่เปลี่ยน", value="\n".join(changes) or "ยังไม่มีการเปลี่ยนแปลง", inline=False)
+        notes = ["บันทึกแล้วจะส่งประกาศใหม่ และลบประกาศเดิม"]
+        if draft.is_temporary:
+            source = "รูปที่ระบุ" if draft.temp_image_url else "รูปเริ่มต้นของร้าน"
+            notes.append(f"สินค้าชั่วคราว · ประกาศใหม่ใช้{source} · กด 'เพิ่มรูป' เพื่อเปลี่ยน")
+        embed.set_footer(text="\n".join(notes))
+        return embed
 
     notes = []
     if draft.is_temporary:
@@ -294,6 +307,173 @@ def result_message(result: SubmitResult) -> str:
 
 
 # ---------------------------------------------------------------------------
+# แก้คำสั่งซื้อที่บันทึกแล้ว (/edit_order): ส่งประกาศใหม่ แก้ SQLite แล้วลบประกาศเดิม
+# ---------------------------------------------------------------------------
+
+CHANGE_LABELS = {
+    "product_name": "สินค้า",
+    "package_days": "แพ็กเกจ",
+    "remaining_days": "วันคงเหลือ",
+    "purchase_date": "วันที่ซื้อ",
+    "expiry_date": "วันหมดอายุ",
+    "price": "ราคา",
+    "payment_method": "ชำระผ่าน",
+    "customer_id": "ลูกค้า (ID)",
+}
+
+
+def draft_from_order(order: dict, admin_id: int) -> OrderDraft:
+    """สร้าง draft ที่กรอกข้อมูลของคำสั่งซื้อเดิมไว้แล้ว admin_id = แอดมินที่กำลังแก้"""
+    in_dropdown = list(PRODUCTS)[:MAX_CATALOG_IN_DROPDOWN]
+    match = find_product(order["product_name"])
+    choice = match.name if match and match.name in in_dropdown else OTHER_PRODUCT
+    form = {
+        "product_choice": choice,
+        "custom_name": "" if choice != OTHER_PRODUCT else order["product_name"],
+        "package_days": str(order["package_days"]),
+        "price": str(order["price"]),
+        "customer_id": str(order["customer_id"]),
+        "remaining_days": str(order["remaining_days"]),
+    }
+    return OrderDraft(admin_id=admin_id, form=form, purchase_date=date.fromisoformat(order["purchase_date"]),
+                      edit_of=order)
+
+
+def edit_values(draft: OrderDraft, today: date) -> dict:
+    """ค่าใหม่ที่จะบันทึก ในรูปแบบที่ database.update_order รับ"""
+    o = draft.order
+    return {
+        "product_name": draft.product_name,
+        "package_days": o.package_days,
+        "remaining_days": o.remaining_days,
+        "purchase_date": draft.purchase_date or today,
+        "expiry_date": draft.expiry(today),
+        "price": o.price,
+        "payment_method": draft.payment_method,
+        "customer_id": o.customer_id,
+    }
+
+
+def _display(column: str, value) -> str:
+    if column in ("purchase_date", "expiry_date"):
+        return format_date(value if isinstance(value, date) else date.fromisoformat(value))
+    if column == "price":
+        return format_price(value)
+    if column in ("package_days", "remaining_days"):
+        return f"{value:,} วัน"
+    return str(value)
+
+
+def describe_changes(old: dict, new: dict) -> list[str]:
+    """รายการ 'ชื่อ: ค่าเดิม → ค่าใหม่' เฉพาะช่องที่เปลี่ยน"""
+    changes = []
+    for column, label in CHANGE_LABELS.items():
+        before, after = _display(column, old[column]), _display(column, new[column])
+        if before != after:
+            changes.append(f"{label}: {before} → {after}")
+    return changes
+
+
+def announcement_url(message_id: int) -> str:
+    return f"https://discord.com/channels/{config.GUILD_ID}/{config.ORDER_CHANNEL_ID}/{message_id}"
+
+
+async def delete_announcement(
+    get_channel: ChannelGetter, message_id: int, events: EventLogger, admin_id: int, order_id: int,
+    label: str = "ข้อความประกาศ",
+) -> str:
+    """ลบข้อความประกาศ คืนข้อความผลลัพธ์ (ลบไม่ได้ = บอกลิงก์ให้ลบเอง)
+
+    บอทลบข้อความของตัวเองได้โดยไม่ต้องมีสิทธิ์ Manage Messages
+    """
+    try:
+        channel = await get_channel()
+        await channel.get_partial_message(message_id).delete()
+        return f"ลบ{label}แล้ว"
+    except discord.NotFound:
+        return f"ไม่พบ{label} (อาจถูกลบไปก่อนแล้ว)"
+    except Exception as e:
+        if isinstance(e, discord.Forbidden):
+            reason = "บอทไม่มีสิทธิ์ลบข้อความในช่องประกาศ"
+        elif isinstance(e, discord.HTTPException):
+            reason = f"Discord ตอบกลับข้อผิดพลาด (HTTP {e.status})"
+        else:
+            reason = f"ข้อผิดพลาดที่ไม่คาดคิด ({type(e).__name__})"
+        event = Event.PERMISSION_ERROR if isinstance(e, discord.Forbidden) else Event.UNEXPECTED_ERROR
+        await events.log(event, status="ลบประกาศไม่สำเร็จ", admin_id=admin_id, message_id=message_id,
+                         details=f"order_id={order_id}; {reason}", exc=e)
+        return f"⚠️ ลบ{label}ไม่สำเร็จ ({reason}) กรุณาลบเอง: {announcement_url(message_id)}"
+
+
+async def save_edit(
+    draft: OrderDraft,
+    get_channel: ChannelGetter,
+    db_path: Path,
+    events: EventLogger,
+    now: datetime | None = None,
+) -> str:
+    """ส่งประกาศใหม่ → บันทึก SQLite → ลบประกาศเดิม คืนข้อความที่จะแสดงให้แอดมิน
+
+    ส่งประกาศไม่สำเร็จ หรือบันทึกไม่สำเร็จ (ลบประกาศใหม่ทิ้ง) = ข้อมูลและประกาศเดิมไม่เปลี่ยน
+    """
+    sent_at = now or now_bangkok()
+    today = sent_at.date()
+    old = draft.edit_of
+    order_id, old_message_id = old["id"], old["announcement_message_id"]
+    values = edit_values(draft, today)
+    changes = describe_changes(old, values)
+    if draft.temp_image_url:
+        changes.append("รูปสินค้า: เปลี่ยนเป็นรูปที่ระบุ")
+    if not changes:
+        return f"ℹ️ ไม่มีข้อมูลเปลี่ยนแปลง คำสั่งซื้อ #{order_id} ยังเหมือนเดิม (ไม่ได้ส่งประกาศใหม่)"
+
+    # 1. ส่งประกาศใหม่ หน้าตาเหมือนประกาศปกติ ผู้บันทึก = แอดมินเดิม
+    # วันที่ซื้อแสดงเฉพาะเมื่อไม่ใช่วันนี้ (เหมือนการซื้อย้อนหลังใน /order)
+    shown = replace(draft, admin_id=old["admin_id"],
+                    purchase_date=None if values["purchase_date"] == today else values["purchase_date"])
+    try:
+        channel = await get_channel()
+        content, embed, allowed = build_announcement(shown, values["expiry_date"], sent_at)
+        message = await channel.send(content=content, embed=embed, allowed_mentions=allowed)
+    except Exception as e:
+        reason = describe_send_error(e)
+        if isinstance(e, discord.Forbidden):
+            await events.log(Event.PERMISSION_ERROR, status="ล้มเหลว", admin_id=draft.admin_id, details=reason, exc=e)
+        await events.log(
+            Event.ANNOUNCE_FAILED, status="แก้ไขคำสั่งซื้อไม่สำเร็จ ข้อมูลเดิมไม่เปลี่ยน", admin_id=draft.admin_id,
+            details=f"order_id={order_id}; {reason}", exc=e,
+        )
+        return f"❌ ส่งประกาศใหม่ไม่สำเร็จ: {reason}\nคำสั่งซื้อ #{order_id} **ยังไม่ถูกแก้ไข** ข้อมูลและประกาศเดิมยังอยู่"
+
+    # 2. บันทึก SQLite พร้อม Message ID ของประกาศใหม่
+    try:
+        await asyncio.to_thread(update_order, db_path, order_id, {**values, "announcement_message_id": message.id})
+    except Exception as e:
+        reason = str(e) if isinstance(e, DatabaseError) else f"ข้อผิดพลาดที่ไม่คาดคิด ({type(e).__name__})"
+        await events.log(
+            Event.DB_FAILED, status="แก้ไขคำสั่งซื้อไม่สำเร็จ กำลังลบประกาศใหม่", admin_id=draft.admin_id,
+            message_id=message.id, details=f"order_id={order_id}; {reason}", exc=e,
+        )
+        cleanup = await delete_announcement(get_channel, message.id, events, draft.admin_id, order_id,
+                                            label="ข้อความประกาศใหม่")
+        return (f"❌ บันทึกการแก้ไขคำสั่งซื้อ #{order_id} ไม่สำเร็จ: {reason}\n"
+                f"ข้อมูลและประกาศเดิมไม่เปลี่ยน · {cleanup}")
+
+    await events.log(
+        Event.ORDER_UPDATED, status="สำเร็จ ส่งประกาศใหม่แล้ว", admin_id=draft.admin_id, message_id=message.id,
+        details=f"order_id={order_id}; ประกาศเดิม={old_message_id}; " + "; ".join(changes),
+    )
+
+    # 3. ลบประกาศเดิม
+    removed = await delete_announcement(get_channel, old_message_id, events, draft.admin_id, order_id,
+                                        label="ข้อความประกาศเดิม")
+    return (
+        f"✅ แก้ไขคำสั่งซื้อ #{order_id} สำเร็จ\n" + "\n".join(f"• {c}" for c in changes)
+        + f"\nประกาศใหม่: {message.jump_url}\n{removed}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
 
@@ -348,7 +528,8 @@ class OrderFlow:
         await self.show(interaction, draft, content="เลือกวิธีชำระเงิน", embed=None, view=PaymentView(self, draft))
 
     async def show_review(self, interaction: discord.Interaction, draft: OrderDraft, note: str | None = None):
-        content = "ตรวจสอบข้อมูลก่อนส่งประกาศ" + (f"\n{note}" if note else "")
+        intro = "ตรวจสอบการแก้ไขก่อนบันทึก" if draft.edit_of is not None else "ตรวจสอบข้อมูลก่อนส่งประกาศ"
+        content = intro + (f"\n{note}" if note else "")
         await self.show(interaction, draft, content=content, embed=build_preview(draft, now_bangkok()),
                         view=ReviewView(self, draft))
 
@@ -356,12 +537,16 @@ class OrderFlow:
         if draft.closed:
             return
         draft.closed = True
-        await self.events.log(Event.ORDER_TIMEOUT, status="หมดเวลา ไม่ได้บันทึกคำสั่งซื้อ", admin_id=draft.admin_id)
+        if draft.edit_of is not None:
+            status = f"หมดเวลา ไม่ได้แก้ไขคำสั่งซื้อ #{draft.edit_of['id']}"
+            text = f"⏱️ หมดเวลา ไม่ได้บันทึกการแก้ไข ใช้ /edit_order {draft.edit_of['id']} เพื่อเริ่มใหม่"
+        else:
+            status = "หมดเวลา ไม่ได้บันทึกคำสั่งซื้อ"
+            text = "⏱️ หมดเวลา คำสั่งซื้อนี้ไม่ได้ถูกบันทึก ใช้ /order เพื่อเริ่มใหม่"
+        await self.events.log(Event.ORDER_TIMEOUT, status=status, admin_id=draft.admin_id)
         if draft.message_interaction is not None:
             try:
-                await draft.message_interaction.edit_original_response(
-                    content="⏱️ หมดเวลา คำสั่งซื้อนี้ไม่ได้ถูกบันทึก ใช้ /order เพื่อเริ่มใหม่", embed=None, view=None
-                )
+                await draft.message_interaction.edit_original_response(content=text, embed=None, view=None)
             except discord.HTTPException:
                 pass
 
@@ -403,7 +588,8 @@ class _DraftView(discord.ui.View):
 
 class OrderModal(discord.ui.Modal):
     def __init__(self, flow: OrderFlow, draft: OrderDraft, previous_view: discord.ui.View | None = None):
-        super().__init__(title="บันทึกคำสั่งซื้อ", timeout=config.VIEW_TIMEOUT_SECONDS)
+        title = f"แก้ไขคำสั่งซื้อ #{draft.edit_of['id']}" if draft.edit_of is not None else "บันทึกคำสั่งซื้อ"
+        super().__init__(title=title, timeout=config.VIEW_TIMEOUT_SECONDS)
         self.flow = flow
         self.draft = draft
         self.previous_view = previous_view
@@ -460,8 +646,11 @@ class OrderModal(discord.ui.Modal):
         else:
             await interaction.response.defer(ephemeral=True, thinking=True)
 
-        if order is not None:
-            member_error = await self._check_member(interaction.guild, order.customer_id)
+        # แก้คำสั่งซื้อเดิมโดยไม่เปลี่ยนลูกค้า: ไม่ต้องตรวจ เผื่อลูกค้าออกจากเซิร์ฟเวอร์ไปแล้ว
+        same_customer = draft.edit_of is not None and order is not None \
+            and order.customer_id == draft.edit_of["customer_id"]
+        if order is not None and not same_customer:
+            member_error =await self._check_member(interaction.guild, order.customer_id)
             if member_error:
                 errors.append(member_error)
 
@@ -569,8 +758,10 @@ class RetryView(_DraftView):
 class PaymentView(_DraftView):
     def __init__(self, flow: OrderFlow, draft: OrderDraft):
         super().__init__(flow, draft)
+        # ไม่ตั้ง default: Discord ไม่ส่ง interaction เมื่อเลือกตัวเลือกที่ถูกเลือกอยู่แล้ว จึงบอกค่าเดิมใน placeholder แทน
+        previous = draft.edit_of["payment_method"] if draft.edit_of is not None else None
         select = discord.ui.Select(
-            placeholder="เลือกวิธีชำระเงิน",
+            placeholder=f"เลือกวิธีชำระเงิน (เดิม: {previous})" if previous else "เลือกวิธีชำระเงิน",
             options=[discord.SelectOption(label=m, value=m) for m in config.PAYMENT_METHODS],
         )
         select.callback = self._on_select
@@ -586,6 +777,9 @@ class PaymentView(_DraftView):
 class ReviewView(_DraftView):
     def __init__(self, flow: OrderFlow, draft: OrderDraft):
         super().__init__(flow, draft)
+        if draft.edit_of is not None:
+            self.confirm.label = "บันทึกและส่งประกาศใหม่"
+            self.backdate.label = "📅 วันที่ซื้อ"
         if not draft.is_temporary:
             self.remove_item(self.add_image)
 
@@ -594,6 +788,11 @@ class ReviewView(_DraftView):
         draft = self.draft
         draft.closed = True  # กันกดซ้ำจนส่งประกาศสองครั้ง
         self.stop()
+        if draft.edit_of is not None:
+            await self.flow.show(interaction, draft, content="⏳ กำลังบันทึกการแก้ไข...", embed=None, view=None)
+            text = await save_edit(draft, self.flow.get_announce_channel, self.flow.db_path, self.flow.events)
+            await interaction.edit_original_response(content=text, embed=None, view=None)
+            return
         await self.flow.show(interaction, draft, content="⏳ กำลังส่งประกาศ...", embed=None, view=None)
         result = await submit_order(draft, self.flow.get_announce_channel, self.flow.db_path, self.flow.events)
         await interaction.edit_original_response(content=result_message(result), embed=None, view=None)
@@ -614,10 +813,12 @@ class ReviewView(_DraftView):
     @discord.ui.button(label="ยกเลิก", style=discord.ButtonStyle.danger, row=0)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.stop()
-        await self.flow.show(
-            interaction, self.draft, content="ต้องการยกเลิกคำสั่งซื้อนี้จริงหรือไม่? ข้อมูลที่กรอกจะไม่ถูกบันทึก",
-            embed=None, view=CancelConfirmView(self.flow, self.draft),
-        )
+        if self.draft.edit_of is not None:
+            text = "ต้องการยกเลิกการแก้ไขจริงหรือไม่? ข้อมูลเดิมจะไม่เปลี่ยน"
+        else:
+            text = "ต้องการยกเลิกคำสั่งซื้อนี้จริงหรือไม่? ข้อมูลที่กรอกจะไม่ถูกบันทึก"
+        await self.flow.show(interaction, self.draft, content=text, embed=None,
+                             view=CancelConfirmView(self.flow, self.draft))
 
 
 class CancelConfirmView(_DraftView):
@@ -625,8 +826,12 @@ class CancelConfirmView(_DraftView):
     async def yes(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.draft.closed = True
         self.stop()
-        await self.flow.show(interaction, self.draft, content="🚫 ยกเลิกคำสั่งซื้อแล้ว", embed=None, view=None)
-        await self.flow.events.log(Event.ORDER_CANCELLED, status="ยกเลิกโดยแอดมิน", admin_id=self.draft.admin_id)
+        if self.draft.edit_of is not None:
+            text, status = "🚫 ยกเลิกการแก้ไขแล้ว ข้อมูลเดิมไม่เปลี่ยน", f"ยกเลิกการแก้ไข #{self.draft.edit_of['id']}"
+        else:
+            text, status = "🚫 ยกเลิกคำสั่งซื้อแล้ว", "ยกเลิกโดยแอดมิน"
+        await self.flow.show(interaction, self.draft, content=text, embed=None, view=None)
+        await self.flow.events.log(Event.ORDER_CANCELLED, status=status, admin_id=self.draft.admin_id)
 
     @discord.ui.button(label="กลับไปหน้าตรวจสอบ", style=discord.ButtonStyle.secondary)
     async def no(self, interaction: discord.Interaction, button: discord.ui.Button):
