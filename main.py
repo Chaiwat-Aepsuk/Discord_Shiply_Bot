@@ -6,6 +6,7 @@
 import asyncio
 import logging
 import sys
+from pathlib import Path
 
 import discord
 from discord import app_commands
@@ -32,6 +33,30 @@ PERMISSION_NAMES = {
     "send_messages": "Send Messages",
     "embed_links": "Embed Links",
 }
+
+
+LOCK_FILE_NAME = "bot.lock"
+
+
+def acquire_single_instance_lock(lock_path: Path):
+    """ล็อกไฟล์ไว้ตลอดอายุโปรเซส คืน None ถ้ามีบอทอีกตัวถือล็อกอยู่
+
+    ระบบปฏิบัติการปลดล็อกให้เองเมื่อโปรเซสจบ (รวมถึงตอนแครช) จึงไม่มีล็อกค้าง
+    """
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def missing_permissions(permissions: discord.Permissions, required: tuple[str, ...]) -> list[str]:
@@ -142,6 +167,12 @@ def main() -> int:
     discord_logger.setLevel(logging.INFO)
     for handler in logger.handlers:
         discord_logger.addHandler(handler)
+
+    # เปิดบอทซ้อน 2 ตัวจะแย่งกันตอบ ทำให้เกิด "Unknown interaction" และตอบคีย์เวิร์ดซ้ำ
+    lock = acquire_single_instance_lock(config.DATA_DIR / LOCK_FILE_NAME)  # ต้องเก็บตัวแปรไว้จนบอทปิด
+    if lock is None:
+        logger.error("มีบอทอีกตัวเปิดอยู่แล้วบนเครื่องนี้ ปิดตัวเก่าก่อนแล้วค่อยเปิดใหม่", extra=TO_FILE)
+        return 1
 
     problems = check_all(config, PRODUCTS)
     if problems:
