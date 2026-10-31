@@ -1,0 +1,25 @@
+# ความลับ
+.env
+.env.*
+
+# ข้อมูลที่บอทสร้างขึ้น
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite3
+logs/
+exports/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
