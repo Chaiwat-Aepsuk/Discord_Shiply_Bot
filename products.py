@@ -91,7 +91,12 @@ PRODUCTS = {
         "image": 'https://res.cloudinary.com/gxloidjr/image/upload/v1793405664/%E0%B9%81%E0%B8%9A%E0%B8%99%E0%B9%80%E0%B8%99%E0%B8%AD%E0%B8%A3%E0%B9%8C%E0%B8%AA%E0%B8%95%E0%B8%A3%E0%B8%B5%E0%B8%A1%E0%B8%A1%E0%B8%B4%E0%B8%87_MONO_MAX_rs.png',
         "emoji": "<:q9w3u0m3jnoxtKxmu3mo:1074238440712982581> ",
     },
+        'Crunchyroll Mega Fan': {
+        "image": 'https://res.cloudinary.com/gxloidjr/image/upload/v1793416024/%E0%B9%81%E0%B8%9A%E0%B8%99%E0%B9%80%E0%B8%99%E0%B8%AD%E0%B8%A3%E0%B9%8C_Crunchyroll_%E0%B8%94%E0%B8%B9%E0%B8%AD%E0%B8%99%E0%B8%B4%E0%B9%80%E0%B8%A1%E0%B8%B0%E0%B8%84%E0%B8%A3%E0%B8%9A%E0%B8%88%E0%B8%9A%E0%B9%83%E0%B8%99%E0%B8%97%E0%B8%B5%E0%B9%88%E0%B9%80%E0%B8%94%E0%B8%B5%E0%B8%A2%E0%B8%A7.png',
+        "emoji": "<:crunchyroll:1565924642319769620> ",
+    },
 }
+
 
 
 @dataclass(frozen=True)
