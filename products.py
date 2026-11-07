@@ -40,7 +40,7 @@ PRODUCTS = {
         "emoji": '<a:957161068046725140:1080128433591427214>',
     },
     'Netflix': {
-        "image": 'https://res.cloudinary.com/gxloidjr/image/upload/v1793405668/netflix-intro-netflix.gif',
+        "image": 'https://res.cloudinary.com/gxloidjr/image/upload/v1793869659/%E0%B8%AD%E0%B8%B4%E0%B8%99%E0%B9%80%E0%B8%97%E0%B8%AD%E0%B8%A3%E0%B9%8C%E0%B9%80%E0%B8%9F%E0%B8%8B_Netflix_%E0%B9%84%E0%B8%97%E0%B8%A2%E0%B9%80%E0%B8%A3%E0%B8%B7%E0%B8%AD%E0%B8%87%E0%B9%81%E0%B8%AA%E0%B8%87%E0%B8%99%E0%B8%B5%E0%B8%AD%E0%B8%AD%E0%B8%99.png',
         "emoji": '<a:977500703398436895:1080128451559825478>',
     },
     'Disney Plus': {
@@ -48,7 +48,7 @@ PRODUCTS = {
         "emoji":'<:emoji_74:1080128535081009173>  ',
     },
     'Youtube Premium': {
-        "image": 'https://res.cloudinary.com/gxloidjr/image/upload/v1793405668/YouTube-Premium.jpg',
+        "image": 'https://res.cloudinary.com/gxloidjr/image/upload/v1793933950/%E0%B9%82%E0%B8%9B%E0%B8%AA%E0%B9%80%E0%B8%95%E0%B8%AD%E0%B8%A3%E0%B9%8C_YouTube_Premium_%E0%B9%81%E0%B8%AA%E0%B8%87%E0%B8%99%E0%B8%B5%E0%B8%AD%E0%B8%AD%E0%B8%99%E0%B9%81%E0%B8%94%E0%B8%87.png',
         "emoji":'<a:9107987858552586551:1080128514071744613> ',
     },
     'Spotify Premium': {
