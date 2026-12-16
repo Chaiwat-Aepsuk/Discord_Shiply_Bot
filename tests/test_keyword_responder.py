@@ -259,5 +259,5 @@ def test_color_formats(value, expected):
 
 def test_real_keywords_file_has_footer_and_image():
     responder = KeywordResponder(config.KEYWORDS_FILE, FakeEvents(), LOG_CHANNEL, 30)
-    [real] = responder.entries
+    [real] = [e for e in responder.entries if e["keyword"] == "ชำระเงิน"]
     assert real["footer"] and real["image_url"].startswith("https://")
