@@ -51,7 +51,7 @@ KEYWORDS_FILE = PROJECT_DIR / "keywords.json"
 
 # เก็บข้อมูลไว้นอก OneDrive เพื่อไม่ให้การ sync ล็อกหรือทำไฟล์ SQLite เสียหาย
 # เมื่อย้ายไป VPS ให้แก้เฉพาะ DATA_DIR เช่น Path("/opt/heaven-shop-data")
-DATA_DIR = Path(r"C:\HeavenShopData")
+DATA_DIR = Path(r"C:\HeavenShopData") if os.name == "nt" else Path.home() / "heaven-shop-data"
 DB_PATH = DATA_DIR / "orders.db"
 LOG_DIR = DATA_DIR / "logs"
 EXPORT_DIR = DATA_DIR / "exports"
